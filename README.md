@@ -1,5 +1,7 @@
 # Skill
 
+[![test](https://github.com/s26064-crypto/Skill/actions/workflows/test.yml/badge.svg)](https://github.com/s26064-crypto/Skill/actions/workflows/test.yml)
+
 Claude Code에서 쓰는 스킬 모음이에요.
 
 | 스킬 | 하는 일 |
