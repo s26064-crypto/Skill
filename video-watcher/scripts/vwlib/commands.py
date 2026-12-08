@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -200,6 +201,7 @@ def run_overview(video: Path, out: Path | None = None, speech: str = "auto",
     plan = analysis_plan(info.duration, info.fps)
     for line in _head_lines(info, plan, mode):
         print(line, flush=True)  # 백그라운드로 돌려도 예상 시간이 바로 보이게
+    started = time.perf_counter()
     track = measure_motion(info, plan)
     scenes = detect_scenes(track, info.duration)
     events = detect_events(track)
@@ -211,6 +213,7 @@ def run_overview(video: Path, out: Path | None = None, speech: str = "auto",
     stale = previous_images(out)  # 앞선 훑어보기가 쓴 사진만 지운다 (--out 폴더의 다른 파일은 건드리지 않는다)
     previous = load_analysis(out)  # 새 결과를 쓰기 전에 앞선 대사를 읽어 둔다
     picks, bursts, images = _write_photos(info, sel, out)
+    eta.record_screen(info, plan, time.perf_counter() - started)  # 다음 예상 시간을 이 PC 속도에 맞춘다
     for name in stale - {im["file"] for im in images}:
         (out / name).unlink(missing_ok=True)
     bin_sec = _bin_seconds(info.duration)
@@ -231,7 +234,10 @@ def run_overview(video: Path, out: Path | None = None, speech: str = "auto",
     print(f"장면 {len(scenes)}개, 사진 {len(images)}장", flush=True)
 
     stats = DecodeStats()
+    ready, started = sounds.yamnet_ready(cache_root()), time.perf_counter()
     audio = _analyze_sound(info, data, stats)
+    if ready and data["sounds_status"] == "YAMNet":  # 처음 받는 시간이나 실패한 실행은 배우지 않는다
+        eta.record_sound(info, time.perf_counter() - started)
     if audio is None and not data["speech_status"].startswith("whisper"):  # 앞서 받아 둔 대사는 지킨다
         data["speech_status"] = data["sounds_status"]  # 소리 없음 또는 듣지 못함 (이유)
     timeline = _write_all(out, data)

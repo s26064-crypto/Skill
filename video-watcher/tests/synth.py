@@ -63,9 +63,20 @@ def _box_frac(t: float, box) -> float:
     return pos
 
 
-def _render_frame(t, size, scenes, flashes, box, fonts, pan=(), captions=(), caption_font=None) -> np.ndarray:
+def _dissolved(t: float, scenes: list, dissolves) -> tuple[int, int, int]:
+    """dissolves: [(시작, 끝)] 그 구간 동안 시작 직전 색에서 끝 색으로 고르게 바뀐다 (디졸브·페이드)."""
+    for start, end in dissolves:
+        if start <= t < end:
+            a = np.array(_background(start - 1e-6, scenes), float)
+            b = np.array(_background(end, scenes), float)
+            return tuple(int(round(v)) for v in a + (b - a) * (t - start) / (end - start))
+    return _background(t, scenes)
+
+
+def _render_frame(t, size, scenes, flashes, box, fonts, pan=(), captions=(), caption_font=None,
+                  dissolves=()) -> np.ndarray:
     w, h = size
-    img = Image.new("RGB", size, _background(t, scenes))
+    img = Image.new("RGB", size, _dissolved(t, scenes, dissolves))
     for start, end, rgb in pan:
         if start <= t < end:
             # 비스듬한 줄이라 줄마다 위상이 달라서, 세로줄처럼 열 하나가 통째로 색 칸을 옮겨 다니지 않는다
@@ -119,21 +130,31 @@ def _render_audio(duration: float, beeps, speech) -> np.ndarray:
 
 def make_video(path, *, duration, fps=30, size=(640, 360), scenes=[(0.0, (40, 40, 40))],
                flashes=[], box=None, beeps=[], speech=[], audio=True, video=True,
-               start_offset=0.0, pan=[], captions=[], drop=[], rotate=0) -> Path:
+               start_offset=0.0, pan=[], captions=[], drop=[], rotate=0, phone=False,
+               dissolves=[], noise=0.0) -> Path:
     """box: (시작, 끝) 하나면 그 구간에 왼→오로 한 번 가고, [(시작, 끝, "ltr"|"rtl")] 목록이면 구간마다 그 방향으로 움직인다.
     pan: [(시작, 끝, rgb)] 그 구간 동안 rgb 빗금 줄무늬가 화면 전체를 빠르게 가로지른다.
     captions: [(시작, 끝, 글)] 화면 아래쪽 가운데에 작은 글씨(높이의 1/18, 줄바꿈 가능)로 쓴다.
     drop: [(시작, 끝)] 그 구간의 프레임을 쓰지 않는다 (프레임 사이가 벌어진 VFR 영상).
-    rotate: 재생할 때 돌려 보이는 각도(반시계, 휴대폰 세로 영상처럼 회전 정보만 붙인다)."""
+    rotate: 재생할 때 돌려 보이는 각도(반시계, 휴대폰 세로 영상처럼 회전 정보만 붙인다).
+    dissolves: [(시작, 끝)] 그 구간 동안 앞 장면 색에서 다음 장면 색으로 고르게 바뀐다 (검정 장면을 끼우면 페이드).
+    noise: 프레임마다 새로 뿌리는 가우스 잡음의 표준편차 (어두운 곳에서 찍은 카메라 잡음).
+    phone: 휴대폰 영상처럼 HEVC 10비트 HLG(bt2020)로 쓰고, 시간 단위 1/600에 프레임 간격을 33.3±5ms로 흔든다."""
     path = Path(path)
     container = av.open(str(path), "w")
     vstream = astream = None
+    tick = Fraction(1, 600) if phone else Fraction(1, fps)
     if video:
-        vstream = container.add_stream("libx264", rate=fps)
+        vstream = container.add_stream("libx265" if phone else "libx264", rate=fps)
         vstream.width, vstream.height = size
-        vstream.pix_fmt = "yuv420p"
-        vstream.time_base = Fraction(1, fps)
+        vstream.pix_fmt = "yuv420p10le" if phone else "yuv420p"
+        vstream.time_base = tick
         vstream.options = {"preset": "ultrafast", "crf": "23"}
+        if phone:
+            vstream.codec_context.time_base = tick  # 흔든 시각이 인코더에서 반올림되어 겹치지 않게
+            vstream.options = {"preset": "ultrafast", "crf": "26", "x265-params": "log-level=error"}
+            cc = vstream.codec_context
+            cc.color_primaries, cc.color_trc, cc.colorspace = 9, 18, 9  # bt2020, arib-std-b67(HLG), bt2020nc
         if rotate:
             vstream.set_display_rotation(rotate)
     if audio or not video:
@@ -143,13 +164,22 @@ def make_video(path, *, duration, fps=30, size=(640, 360), scenes=[(0.0, (40, 40
         font = _font(size[1] // 4)
         caption_font = _font(size[1] // 18)
         offset_frames = int(round(start_offset * fps))
+        jitter = np.random.default_rng(1).choice([-2, -1, 0, 0, 1, 2], int(round(duration * fps)))
+        pts = int(round(start_offset / tick))
         for i in range(int(round(duration * fps))):
             if any(a <= i / fps < b for a, b in drop):
                 continue
-            arr = _render_frame(i / fps, size, scenes, flashes, box, font, pan, captions, caption_font)
-            frame = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(format="yuv420p")
-            frame.pts = i + offset_frames
-            frame.time_base = Fraction(1, fps)
+            arr = _render_frame(i / fps, size, scenes, flashes, box, font, pan, captions, caption_font, dissolves)
+            if noise:
+                grain = np.random.default_rng(i).normal(0.0, noise, arr.shape)
+                arr = np.clip(arr + grain, 0, 255).astype(np.uint8)
+            frame = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(format=vstream.pix_fmt)
+            if phone:
+                frame.pts = pts
+                pts += 20 + int(jitter[i])  # 1/600초 단위로 평균 33.3ms
+            else:
+                frame.pts = i + offset_frames
+            frame.time_base = tick
             for pkt in vstream.encode(frame):
                 container.mux(pkt)
         for pkt in vstream.encode():

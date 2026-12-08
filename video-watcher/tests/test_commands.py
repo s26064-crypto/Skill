@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,8 +16,8 @@ WATCH = Path(__file__).resolve().parent.parent / "scripts" / "watch.py"
 
 
 def cli(*args) -> subprocess.CompletedProcess:
-    # VW_OUT_ROOT(conftest가 정한 임시 결과 폴더)를 물려준다
-    return subprocess.run([sys.executable, str(WATCH), *map(str, args)], capture_output=True, env=dict(os.environ))
+    # 하위 프로세스는 환경 변수를 그대로 물려받으므로 VW_OUT_ROOT(conftest가 정한 임시 결과 폴더)도 따라간다
+    return subprocess.run([sys.executable, str(WATCH), *map(str, args)], capture_output=True)
 
 
 def test_overview_end_to_end(tmp_path, synth):
@@ -270,6 +269,34 @@ def test_damaged_packets_are_skipped(tmp_path, synth):
     assert "장면 (2개)" in tl and "소리 종류: YAMNet" in tl
     z = cli("zoom", v, "1.2", "1.5")
     assert z.returncode == 0 and "구간 " in z.stdout.decode("utf-8")
+
+
+def test_phone_like_clip(tmp_path, synth):
+    # 휴대폰 영상: HEVC 10비트 HLG, 세로(회전 정보 90도), 프레임 간격이 들쭉날쭉한 VFR
+    import numpy as np
+    v = synth(tmp_path / "p.mp4", duration=8, phone=True, rotate=90,
+              scenes=[(0, (200, 40, 40)), (3, (40, 160, 60)), (6, (50, 60, 200))],
+              flashes=[(4.2, 4.5, "BANANA")])
+    out = run_overview(v, speech="skip")
+    d = load_analysis(out)
+    assert (d["info"]["width"], d["info"]["height"]) == (360, 640)
+    assert [s["start"] for s in d["scenes"]] == pytest.approx([0, 3, 6], abs=0.15)
+    assert any(4.2 <= im["start"] <= 4.5 for im in d["images"])  # 0.3초짜리 글자도 사진에 담긴다
+    first = Image.open(out / d["images"][0]["file"])
+    assert first.size == (360, 640)
+    r, g, b = np.asarray(first.convert("RGB"))[100:-100, 60:-60].reshape(-1, 3).mean(0)
+    assert r > 150 and g < 90 and b < 90  # 10비트 HLG도 빨강은 빨강으로 보인다
+
+
+def test_damage_between_keyframes_is_counted_once(tmp_path, synth, monkeypatch, capsys):
+    # 20분 넘는 영상은 키프레임만 풀지만, 훑기 단계가 모든 패킷을 디코더에 넣으므로 키프레임 사이가 깨져도 잡힌다.
+    # 사진 단계가 같은 패킷을 다시 만나도 더하지 않아 한 곳으로 센다.
+    from vwlib.motion import AnalysisPlan
+    monkeypatch.setattr("vwlib.commands.analysis_plan", lambda duration, fps: AnalysisPlan(0, True))
+    v = synth(tmp_path / "v.mp4", duration=12, scenes=[(0, (200, 0, 0)), (6, (0, 200, 0))])
+    _damage(v, "video", 40)  # 1.33초 근처, 첫 키프레임 뒤
+    run_overview(v, speech="skip")
+    assert "손상된 부분 1곳은 건너뛰었어요" in capsys.readouterr().out
 
 
 def test_hint_cap():

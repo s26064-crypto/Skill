@@ -47,11 +47,16 @@ def _download(zip_path: Path) -> None:
         raise
 
 
+def yamnet_ready(cache: Path) -> bool:
+    """YAMNet을 이미 받아 두었는지 (받지 않고 본다)."""
+    return _model_files(Path(cache) / "yamnet" / "yamnet-onnx-float")
+
+
 def ensure_yamnet(cache: Path) -> Path:
     """labels.txt와 yamnet_onnx/가 들어 있는 폴더를 돌려준다. 없거나 깨졌으면 다시 받는다."""
     root = Path(cache) / "yamnet"
     final = root / "yamnet-onnx-float"
-    if _model_files(final):
+    if yamnet_ready(cache):
         return final
     root.mkdir(parents=True, exist_ok=True)
     zip_path = root / "yamnet-onnx-float.zip"

@@ -18,6 +18,8 @@ CUT_GLOBAL = 0.10         # 이 이상이면 키프레임과 상관없이 장면
 CUT_GLOBAL_KEY = 0.05     # 키프레임이 근처에 있으면 이 이상부터 장면 전환 후보
 CUT_HIST = 0.35           # 후보가 색 분포까지 이만큼 바뀌면 장면 전환
 CUT_HIST_ALONE = 0.6      # 밝기가 그대로여도 색 분포가 이만큼 혼자 튀면 장면 전환 (같은 밝기의 다른 색 화면)
+DISSOLVE_GAP_SEC = 1.0    # 색만 튄 경계가 이 간격 안에 거듭 나오고
+STILL_GLOBAL = 0.002      # 그 사이 화면 변화가 늘 이보다 컸으면(멈춘 적 없으면) 디졸브 하나로 묶는다
 # (채도 높은 세로 줄무늬가 빠르게 지나가면 0.33~0.52가 나와 잘못 자를 수 있다. 실제 영상의 움직임은
 #  0.13~0.16, 진짜 경계는 0.19까지 내려가므로 이 값을 둔다)
 CUT_ISOLATION = 2.0       # 또는 앞뒤 샘플 변화의 이 배 이상으로 혼자 튀면 장면 전환 (빠른 움직임과 구분)
@@ -190,6 +192,24 @@ def sample_step(track: MotionTrack) -> float:
     return 1.0
 
 
+def _dissolves_as_one_cut(idx: list[int], times: np.ndarray, gd: np.ndarray) -> list[tuple[float, float]]:
+    """색 분포만 튄 샘플들을 경계로 바꾼다. 단색 화면이 서서히 바뀌는 디졸브는 색이 칸을 넘을 때마다 띄엄띄엄 튀므로,
+    DISSOLVE_GAP_SEC 안에 거듭 튀고 그 사이 화면이 멈춘 적 없으면 한 번의 전환으로 묶어 가운데에 경계를 둔다."""
+    groups: list[list[int]] = []
+    for i in idx:
+        if groups:
+            j = groups[-1][-1]
+            if times[i] - times[j] <= DISSOLVE_GAP_SEC + 1e-6 and np.all(gd[j + 1:i] > STILL_GLOBAL):
+                groups[-1].append(i)
+                continue
+        groups.append([i])
+    out = []
+    for grp in groups:
+        mid = grp[0] if len(grp) == 1 else int(round((grp[0] + grp[-1]) / 2))
+        out.append((float(times[mid]), float(max(gd[mid], CUT_GLOBAL))))
+    return out
+
+
 def detect_scenes(track: MotionTrack, duration: float) -> list[Scene]:
     step = sample_step(track)
     keys = np.asarray(track.keyframe_times)
@@ -197,6 +217,7 @@ def detect_scenes(track: MotionTrack, duration: float) -> list[Scene]:
     hd = track.hist_diff
     n = len(track.times)
     cuts: list[tuple[float, float]] = []
+    colour_only: list[int] = []  # 색 분포만 혼자 튄 샘플
     for i in range(1, n):
         g = gd[i]
         t = float(track.times[i])
@@ -211,7 +232,9 @@ def detect_scenes(track: MotionTrack, duration: float) -> list[Scene]:
         # 알록달록한 빠른 움직임은 앞뒤 샘플의 색 분포도 크게 바뀌니 혼자 튈 때만 경계로 본다
         h_side = max(hd[i - 1], hd[i + 1] if i + 1 < n else 0.0)
         if hd[i] >= CUT_HIST_ALONE and hd[i] >= CUT_ISOLATION * h_side:
-            cuts.append((t, float(max(g, CUT_GLOBAL))))
+            colour_only.append(i)
+    cuts += _dissolves_as_one_cut(colour_only, track.times, gd)
+    cuts.sort()
 
     eps = 1e-6
     scenes = [Scene(0.0, duration, 1.0)]

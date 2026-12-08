@@ -192,3 +192,38 @@ def test_colour_only_cut_needs_isolated_hist_jump():
     hist[35] = CUT_HIST_ALONE - 0.05  # 색이 조금 바뀜 → 경계 아님
     tr = MotionTrack(times, g, g.copy(), np.zeros((41, 36, 64), np.uint8), np.zeros(1), hist_diff=hist)
     assert [round(x.start, 1) for x in detect_scenes(tr, 4.5)] == [0.0, 1.0]
+
+
+RED, GREEN, BLACK = (200, 40, 40), (40, 160, 60), (0, 0, 0)
+
+
+def test_dissolve_is_one_cut(tmp_path, synth):
+    # 단색 화면이 서서히 바뀌면 색 분포가 칸을 넘을 때마다 띄엄띄엄 튄다. 사람은 전환 한 번으로 본다
+    for start, end in [(2.5, 3.5), (2.0, 4.0)]:
+        tr = _track(tmp_path, synth, duration=6, audio=False, scenes=[(0, RED), (3, GREEN)], dissolves=[(start, end)])
+        s = detect_scenes(tr, 6.0)
+        assert len(s) == 2 and start <= s[1].start <= end, (start, end, [x.start for x in s])
+
+
+def test_fade_through_black_is_one_cut(tmp_path, synth):
+    tr = _track(tmp_path, synth, duration=6, audio=False, scenes=[(0, RED), (3, BLACK), (3.5, GREEN)],
+                dissolves=[(2.5, 3.0), (3.0, 3.5)])
+    s = detect_scenes(tr, 6.0)
+    assert len(s) == 2 and 2.5 <= s[1].start <= 3.5
+
+
+def test_colour_cuts_with_still_frames_between_stay_apart():
+    # 같은 밝기의 색 화면이 0.6초 만에 다시 바뀐다. 사이 화면이 멈춰 있으니 디졸브가 아니라 전환 두 번이다
+    times = np.arange(41) * 0.1
+    g = np.zeros(41)
+    hist = np.zeros(41)
+    hist[10] = hist[16] = 0.9
+    tr = MotionTrack(times, g, g.copy(), np.zeros((41, 36, 64), np.uint8), np.zeros(1), hist_diff=hist)
+    assert [round(x.start, 1) for x in detect_scenes(tr, 4.5)] == [0.0, 1.0, 1.6]
+
+
+def test_camera_grain_is_not_change(tmp_path, synth):
+    # 어두운 곳에서 찍은 영상처럼 프레임마다 잡음이 끓어도 멈춘 화면이다
+    tr = _track(tmp_path, synth, duration=6, audio=False, noise=12)
+    assert len(detect_scenes(tr, 6.0)) == 1
+    assert detect_events(tr) == [] and detect_small_changes(tr) == [] and detect_flickers(tr) == []

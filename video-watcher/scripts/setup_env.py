@@ -46,6 +46,10 @@ def main(argv: list[str]) -> int:
         what = "패키지를 설치하지 못했어요" if "pip" in e.cmd else "실행 환경(venv)을 만들지 못했어요"
         print(f"{what} (종료 코드 {e.returncode}). 네트워크 연결을 확인하고 다시 실행하세요.", file=sys.stderr)
         return 1
+    except OSError as e:  # 폴더에 쓸 권한이 없거나 python을 찾지 못했다
+        print(f"실행 환경(venv)을 만들지 못했어요 ({e.strerror or e}). {venv} 폴더에 쓸 수 있는지 확인하세요.",
+              file=sys.stderr)
+        return 1
     print(f"VW_PYTHON={py}")
     return 0
 

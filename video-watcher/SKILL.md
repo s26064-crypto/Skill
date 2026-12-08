@@ -49,7 +49,7 @@ ls "$LOCALAPPDATA/video-watcher/yamnet" "$LOCALAPPDATA/video-watcher/whisper"
 "$VW_PYTHON" "<스킬 폴더>/scripts/watch.py" info "<영상>"
 ```
 
-- 출력은 두 줄이다: `<이름>: 길이 2:11.2 · 1280×720 · 30fps · 소리 있음 · 화면 비교: 초당 10장`, `예상 시간: 약 55초 (대사 받아 적기(whisper small) 포함)`. PC가 바쁠 때 기준이라 한가하면 절반쯤 걸린다.
+- 출력은 두 줄이다: `<이름>: 길이 2:11.2 · 1280×720 · 30fps · 소리 있음 · 화면 비교: 초당 10장`, `예상 시간: 약 55초 (대사 받아 적기(whisper small) 포함)`. 이 PC에서 앞서 걸린 시간을 배워 맞추므로 처음 한두 번은 넉넉하게 나온다.
 
 ```bash
 "$VW_PYTHON" "<스킬 폴더>/scripts/watch.py" overview "<영상>"
