@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+GB = 1024 ** 3
+MEMINFO = Path("/proc/meminfo")
 DEFAULT_FREE_GB = 4.0
 TINY_BELOW_GB = 1.5
 BASE_BELOW_GB = 3.0
@@ -49,10 +53,33 @@ def free_memory_gb() -> float | None:
             st.dwLength = ctypes.sizeof(_Status)
             if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
                 return None
-            return st.ullAvailPhys / 1024 ** 3
-        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1024 ** 3
-    except (OSError, ValueError, AttributeError):
+            return st.ullAvailPhys / GB
+        if sys.platform == "darwin":
+            out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+            return _mac_available(out)
+        if sys.platform.startswith("linux"):
+            avail = _linux_available(MEMINFO.read_text())
+            if avail is not None:
+                return avail
+        # MemAvailable이 없는 옛 Linux와 그 밖의 Unix: 완전히 빈 메모리만 센다.
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / GB
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
+
+
+def _linux_available(meminfo: str) -> float | None:
+    """MemAvailable: 빈 메모리에 비울 수 있는 캐시까지 더한, 커널이 계산한 값."""
+    m = re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.M)
+    return int(m.group(1)) * 1024 / GB if m else None
+
+
+def _mac_available(vm_stat: str) -> float | None:
+    """빈 쪽(free·speculative)에 바로 비울 수 있는 쪽(inactive)을 더한다."""
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    pages = re.findall(r"^Pages (?:free|speculative|inactive):\s+(\d+)\.", vm_stat, re.M)
+    if not size or len(pages) != 3:
+        return None
+    return sum(int(p) for p in pages) * int(size.group(1)) / GB
 
 
 def choose_model(duration: float, free_gb: float | None) -> str:
