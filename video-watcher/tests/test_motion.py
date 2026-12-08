@@ -60,8 +60,9 @@ def test_short_video(tmp_path, synth):
 
 
 def test_packet_hint_between_samples(tmp_path, synth):
-    # 압축 정보 단서는 키프레임만 보는 긴 영상에서만 쓴다
-    info = probe(synth(tmp_path / "v.mp4", duration=10, flashes=[(5.2, 5.24, "X")]))
+    # 압축 정보 단서는 키프레임만 보는 긴 영상에서만 쓴다.
+    # 한 프레임짜리 번쩍임. 가는 "X" 한 글자는 압축 크기가 기준(중간값의 4배) 바로 밑이라 글꼴에 따라 흔들렸다.
+    info = probe(synth(tmp_path / "v.mp4", duration=10, flashes=[(5.2, 5.24, "BANANA")]))
     track = measure_motion(info, AnalysisPlan(0, True))
     assert all(abs(t - 5.2) > 0.3 for t in track.times)  # 번쩍임은 어느 샘플에도 없다
     assert any(abs(t - 5.2) <= 0.3 for t in gap_hints(track))

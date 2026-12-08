@@ -15,11 +15,8 @@ AUDIO_FRAME = 1024
 
 
 def _font(px: int) -> ImageFont.ImageFont:
-    for name in ("malgun.ttf", "arial.ttf", "DejaVuSans.ttf"):
-        try:
-            return ImageFont.truetype(name, px)
-        except OSError:
-            continue
+    # Pillow에 들어 있는 글꼴만 쓴다. 시스템 글꼴을 쓰면 운영체제마다 시험 영상이 달라진다
+    # (Mac은 'Arial.ttf'라 'arial.ttf'로 못 찾는다). 한글은 네모로 그려지지만 테스트는 픽셀 변화만 본다.
     return ImageFont.load_default(size=px)
 
 
