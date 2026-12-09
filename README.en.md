@@ -20,7 +20,7 @@ Claude can't play videos. It only sees pictures and text. If you pull one frame 
 
 Answers describe only what happens in the video, in plain words, without the analysis steps. All analysis runs on your own PC. The video is only read and is never uploaded anywhere.
 
-The skill's own files (its instructions and the tool's output) are written in Korean. Requests in English turn it on too.
+The skill's own files (its instructions and the tool's output) are written in Korean. Requests in English turn it on too, and the answer comes back in English.
 
 ### Install
 
