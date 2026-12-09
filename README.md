@@ -1,5 +1,7 @@
 # Skill
 
+한국어 | [English](README.en.md)
+
 [![test](https://github.com/s26064-crypto/Skill/actions/workflows/test.yml/badge.svg)](https://github.com/s26064-crypto/Skill/actions/workflows/test.yml)
 
 Claude Code에서 쓰는 스킬 모음이에요.
@@ -27,7 +29,7 @@ Claude는 영상을 재생하지 못하고 사진과 글만 봐요. 1~2초마다
 
 필요한 것은 Python 3이에요(3.12와 3.14로 시험해요). ffmpeg는 필요 없어요(PyAV를 써요). 저장소에 올릴 때마다 Windows·Mac·Linux에서 처음 설치부터 시험 영상 분석까지 자동으로 시험해요.
 
-처음 쓸 때 Claude가 `scripts/setup_env.py`를 돌려 `%LOCALAPPDATA%\video-watcher`에 전용 venv를 만들고 패키지(`requirements.txt`)를 설치해요. 모델은 처음 쓸 때 내려받아요(YAMNet 약 14MB, whisper 75~460MB).
+처음 쓸 때 Claude가 `scripts/setup_env.py`를 돌려 `%LOCALAPPDATA%\video-watcher`(Mac·Linux는 `~/.cache/video-watcher`)에 전용 venv를 만들고 패키지(`requirements.txt`)를 설치해요. 모델은 처음 쓸 때 내려받아요(YAMNet 약 14MB, whisper 75~460MB).
 
 ### 쓰기
 
