@@ -13,6 +13,7 @@ from .probe import DecodeStats, VideoInfo, decode_packet
 BIN_SEC = 0.25
 THUMB_W, THUMB_H = 64, 36
 THUMB_INTERP = "AREA"     # 회색 썸네일 축소 방식. 매 프레임이라 BILINEAR보다 빠른 AREA (720p 1.2 vs 2.3ms)
+TEXT_W, TEXT_H = 256, 144 # 샘플만 이 크기로도 줄여 본다. 높이의 1/18 자막이 64×36에서는 2px라 다른 글끼리 같은 회색이 된다
 
 CUT_GLOBAL = 0.10         # 이 이상이면 키프레임과 상관없이 장면 전환 후보
 CUT_GLOBAL_KEY = 0.05     # 키프레임이 근처에 있으면 이 이상부터 장면 전환 후보
@@ -29,6 +30,9 @@ EVENT_QUIET = 0.02        # 이 이상이 이어지면 "움직임 중"
 EVENT_MAX_RUN_SEC = 0.3
 EVENT_MERGE_SEC = 0.2
 SMALL_FINE = 0.06         # 4×4px 칸(16×9 격자) 하나가 이만큼 바뀌면 작은 변화 (자막, 숫자)
+SMALL_TEXT = 0.12         # 또는 256×144의 4×4px 칸 하나가 이만큼 바뀌면 (자막 바뀜 0.16~0.35, 잡음 σ20도 0.04 아래)
+TEXT_QUIET = 0.06         # 다른 샘플에서 이만큼 바뀐 칸은 "움직이는 칸"이다
+TEXT_STILL_SEC = 0.5      # 앞뒤 이 시간 안에 움직인 칸은 빼고 본다 (말하는 입·깜빡이는 눈은 쉬지 않고 바뀐다)
 FLICKER_KEEP = 0.5        # 샘플 사이 최대 변화의 이 비율도 다음 샘플에 안 남으면 "잠깐 나타남"
 HIST_BITS = 3             # 색 분포: 채널마다 3비트 → 512칸
 HINT_FACTOR_MEDIAN = 4
@@ -63,12 +67,13 @@ class MotionTrack:
     hist_diff: np.ndarray | None = None      # 512칸 색 분포의 ½·L1 차이
     between_peak: np.ndarray | None = None   # 앞 샘플 뒤~이 샘플까지 이웃 프레임 사이 16×9 칸 차이의 최댓값
     between_time: np.ndarray | None = None   # 그 사이 앞 샘플과 가장 달랐던 프레임의 시각 (없으면 NaN)
+    text_diff: np.ndarray | None = None      # 256×144 4×4px 칸 차이 중 앞뒤 TEXT_STILL_SEC 동안 가만했던 칸의 최댓값
     keyframes_only: bool = False
     skipped: int = 0                         # 깨져서 건너뛴 패킷 수
 
     def __post_init__(self) -> None:
         n = len(self.times)  # 손으로 만든 트랙은 새 값 없이 만들 수 있다: 변화 없음으로 채운다
-        for name in ("fine_diff", "hist_diff", "between_peak"):
+        for name in ("fine_diff", "hist_diff", "between_peak", "text_diff"):
             if getattr(self, name) is None:
                 setattr(self, name, np.zeros(n))
         if self.between_time is None:
@@ -87,6 +92,31 @@ def _cell_max(d: np.ndarray, rows: int, cols: int) -> np.ndarray:
     n = len(d)
     cells = d.reshape(n, rows, THUMB_H // rows, cols, THUMB_W // cols).mean(axis=(2, 4))
     return cells.reshape(n, -1).max(axis=1)
+
+
+def _text_cells(prev: np.ndarray | None, cur: np.ndarray) -> np.ndarray:
+    """256×144 회색 두 장의 4×4px 칸 평균 차이 (0~255, uint8). 앞 장이 없으면 0."""
+    if prev is None:
+        return np.zeros((TEXT_H // 4, TEXT_W // 4), np.uint8)
+    d = np.abs(cur.astype(np.int16) - prev.astype(np.int16))
+    return np.rint(d.reshape(TEXT_H // 4, 4, TEXT_W // 4, 4).mean(axis=(1, 3))).astype(np.uint8)
+
+
+def still_cell_steps(times: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """샘플마다, 앞뒤 TEXT_STILL_SEC 안의 다른 샘플에서는 가만했던 칸만 본 가장 큰 변화 (0~1).
+    자막은 한 번 바뀌고 머무르지만, 말하는 입처럼 움직이는 곳은 가까운 샘플에서도 또 바뀐다."""
+    n = len(times)
+    if n == 0:
+        return np.zeros(0)
+    moved = cells >= round(TEXT_QUIET * 255)
+    busy = np.zeros_like(moved)
+    for k in range(1, n):
+        idx = np.nonzero(times[k:] - times[:-k] <= TEXT_STILL_SEC + 1e-6)[0]
+        if not len(idx):
+            break  # 시각이 오름차순이라 더 먼 샘플도 창 밖이다
+        busy[idx] |= moved[idx + k]
+        busy[idx + k] |= moved[idx]
+    return np.where(busy, 0, cells).reshape(n, -1).max(axis=1) / 255.0
 
 
 def cell_diffs(thumbs: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -127,8 +157,10 @@ def measure_motion(info: VideoInfo, plan: AnalysisPlan) -> MotionTrack:
     bins: dict[int, int] = {}
     step = 1.0 / plan.sample_fps if plan.sample_fps > 0 else 0.0
     next_t = 0.0
-    gray_fmt, rgb_fmt = VideoReformatter(), VideoReformatter()  # 변환기를 재사용해야 프레임마다 다시 만들지 않는다
+    gray_fmt, rgb_fmt, text_fmt = VideoReformatter(), VideoReformatter(), VideoReformatter()  # 재사용해야 프레임마다 다시 만들지 않는다
     prev_hist = None
+    prev_text = None                         # 앞 샘플의 256×144 회색
+    text_cells: list[np.ndarray] = []
     prev_frame = None                        # 바로 앞에 디코딩한 프레임의 썸네일 (샘플이 아니어도)
     peak, far, far_t = 0.0, -1.0, math.nan   # 앞 샘플 뒤로 본 프레임들의 기록
     stats = DecodeStats()
@@ -165,6 +197,11 @@ def measure_motion(info: VideoInfo, plan: AnalysisPlan) -> MotionTrack:
                         continue
                     next_t = max(next_t + step, t + step / 2)  # 프레임이 빈 구간(VFR) 뒤에도 간격을 지킨다
                 h = _colour_hist(rgb_fmt.reformat(frame, width=THUMB_W, height=THUMB_H, format="rgb24").to_ndarray())
+                if not plan.keyframes_only:  # 키프레임만 보면 샘플이 2초씩 떨어져 "앞뒤로 가만한 칸"을 가릴 수 없다
+                    text = text_fmt.reformat(frame, width=TEXT_W, height=TEXT_H, format="gray",
+                                             interpolation=THUMB_INTERP).to_ndarray()
+                    text_cells.append(_text_cells(prev_text, text))
+                    prev_text = text
                 hist_d.append(0.0 if prev_hist is None else 0.5 * float(np.abs(h - prev_hist).sum()))
                 peaks.append(peak if thumbs else 0.0)
                 peak_times.append(far_t if thumbs else math.nan)
@@ -175,6 +212,7 @@ def measure_motion(info: VideoInfo, plan: AnalysisPlan) -> MotionTrack:
 
     arr = np.stack(thumbs) if thumbs else np.zeros((0, THUMB_H, THUMB_W), np.uint8)
     g, loc, fine = cell_diffs(arr)
+    text_d = still_cell_steps(np.asarray(times), np.stack(text_cells)) if text_cells else None
     n_bins = max(max(bins) + 1 if bins else 0, int(np.ceil(info.duration / BIN_SEC)))
     pb = np.zeros(n_bins)
     for b, size in bins.items():
@@ -182,7 +220,7 @@ def measure_motion(info: VideoInfo, plan: AnalysisPlan) -> MotionTrack:
     return MotionTrack(np.asarray(times), g, loc, arr, pb, sorted(keyframes),
                        fine_diff=fine, hist_diff=np.asarray(hist_d, float),
                        between_peak=np.asarray(peaks, float), between_time=np.asarray(peak_times, float),
-                       keyframes_only=plan.keyframes_only, skipped=stats.skipped)
+                       text_diff=text_d, keyframes_only=plan.keyframes_only, skipped=stats.skipped)
 
 
 def sample_step(track: MotionTrack) -> float:
@@ -288,8 +326,8 @@ def detect_small_changes(track: MotionTrack) -> list[float]:
     moving = track.local_diff >= EVENT_QUIET
     found: list[float] = []
     for i in range(n):
-        if (track.fine_diff[i] < SMALL_FINE or track.local_diff[i] >= EVENT_LOCAL
-                or track.global_diff[i] >= CUT_GLOBAL):
+        if ((track.fine_diff[i] < SMALL_FINE and track.text_diff[i] < SMALL_TEXT)
+                or track.local_diff[i] >= EVENT_LOCAL or track.global_diff[i] >= CUT_GLOBAL):
             continue
         if (i > 0 and moving[i - 1]) or (i + 1 < n and moving[i + 1]):
             continue  # 움직이는 중에 생긴 차이는 작은 변화가 아니다

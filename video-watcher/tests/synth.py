@@ -1,6 +1,7 @@
 """테스트용 영상/소리 만들기. PyAV로 인코딩하고, 음성은 Windows TTS를 쓴다."""
 from __future__ import annotations
 
+import math
 import subprocess
 import wave
 from fractions import Fraction
@@ -73,8 +74,13 @@ def _dissolved(t: float, scenes: list, dissolves) -> tuple[int, int, int]:
     return _background(t, scenes)
 
 
+def _wiggle_open(t: float) -> bool:
+    """말하는 입처럼 1초에 몇 번씩 불규칙하게 열렸다 닫힌다."""
+    return math.sin(2 * math.pi * 4.3 * t) + math.sin(2 * math.pi * 2.1 * t + 1.0) > 0
+
+
 def _render_frame(t, size, scenes, flashes, box, fonts, pan=(), captions=(), caption_font=None,
-                  dissolves=()) -> np.ndarray:
+                  dissolves=(), wiggle=()) -> np.ndarray:
     w, h = size
     img = Image.new("RGB", size, _dissolved(t, scenes, dissolves))
     for start, end, rgb in pan:
@@ -85,6 +91,11 @@ def _render_frame(t, size, scenes, flashes, box, fonts, pan=(), captions=(), cap
             arr[_STRIPES[(np.arange(w)[None, :] + np.arange(h)[:, None] + shift) % len(_STRIPES)]] = rgb
             img = Image.fromarray(arr)
     draw = ImageDraw.Draw(img)
+    for start, end in wiggle:
+        if start <= t < end:
+            x, y = int(w * 0.3), int(h * 0.35)
+            tall = 12 if _wiggle_open(t) else 4
+            draw.rectangle([x, y, x + 15, y + tall - 1], fill=(220, 180, 170))
     for start, end, text in captions:
         if start <= t < end:
             draw.text((w // 2, h - h // 8), text, fill=(255, 255, 255), font=caption_font, anchor="mm")
@@ -131,10 +142,12 @@ def _render_audio(duration: float, beeps, speech) -> np.ndarray:
 def make_video(path, *, duration, fps=30, size=(640, 360), scenes=[(0.0, (40, 40, 40))],
                flashes=[], box=None, beeps=[], speech=[], audio=True, video=True,
                start_offset=0.0, pan=[], captions=[], drop=[], rotate=0, phone=False,
-               dissolves=[], noise=0.0) -> Path:
+               dissolves=[], noise=0.0, caption_px=None, wiggle=[]) -> Path:
     """box: (시작, 끝) 하나면 그 구간에 왼→오로 한 번 가고, [(시작, 끝, "ltr"|"rtl")] 목록이면 구간마다 그 방향으로 움직인다.
     pan: [(시작, 끝, rgb)] 그 구간 동안 rgb 빗금 줄무늬가 화면 전체를 빠르게 가로지른다.
     captions: [(시작, 끝, 글)] 화면 아래쪽 가운데에 작은 글씨(높이의 1/18, 줄바꿈 가능)로 쓴다.
+    caption_px: 자막 글씨 크기(px)를 따로 정한다 (가는 한글 자막처럼 더 작게).
+    wiggle: [(시작, 끝)] 그 구간 동안 화면 한쪽의 작은 점이 말하는 입처럼 불규칙하게 커졌다 작아졌다 한다.
     drop: [(시작, 끝)] 그 구간의 프레임을 쓰지 않는다 (프레임 사이가 벌어진 VFR 영상).
     rotate: 재생할 때 돌려 보이는 각도(반시계, 휴대폰 세로 영상처럼 회전 정보만 붙인다).
     dissolves: [(시작, 끝)] 그 구간 동안 앞 장면 색에서 다음 장면 색으로 고르게 바뀐다 (검정 장면을 끼우면 페이드).
@@ -162,14 +175,14 @@ def make_video(path, *, duration, fps=30, size=(640, 360), scenes=[(0.0, (40, 40
 
     if vstream is not None:
         font = _font(size[1] // 4)
-        caption_font = _font(size[1] // 18)
+        caption_font = _font(caption_px or size[1] // 18)
         offset_frames = int(round(start_offset * fps))
         jitter = np.random.default_rng(1).choice([-2, -1, 0, 0, 1, 2], int(round(duration * fps)))
         pts = int(round(start_offset / tick))
         for i in range(int(round(duration * fps))):
             if any(a <= i / fps < b for a, b in drop):
                 continue
-            arr = _render_frame(i / fps, size, scenes, flashes, box, font, pan, captions, caption_font, dissolves)
+            arr = _render_frame(i / fps, size, scenes, flashes, box, font, pan, captions, caption_font, dissolves, wiggle)
             if noise:
                 grain = np.random.default_rng(i).normal(0.0, noise, arr.shape)
                 arr = np.clip(arr + grain, 0, 255).astype(np.uint8)

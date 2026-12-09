@@ -153,6 +153,36 @@ def test_caption_change_is_small_change(tmp_path, synth):
     assert detect_events(tr) == [] and len(detect_scenes(tr, 6.0)) == 1
 
 
+# 한 줄 자막이 비슷한 길이의 다른 자막으로 곧장 바뀐다. 64×36 썸네일에서는 두 글이 거의 같은 회색이 된다
+ONE_LINE = [(1, 3, "The first caption here"), (3, 5, "Another line of words")]
+
+
+def _near(found, want, tol=0.15):
+    return len(found) == len(want) and all(abs(f - w) <= tol for f, w in zip(found, want))
+
+
+def test_one_line_caption_swapping_to_another_is_small_change(tmp_path, synth):
+    tr = _track(tmp_path, synth, duration=6, audio=False, captions=ONE_LINE)
+    assert _near(detect_small_changes(tr), [1.0, 3.0, 5.0])
+
+
+def test_thin_small_caption_appearing_is_small_change(tmp_path, synth):
+    # 높이의 1/30쯤 되는 가는 자막 (실제 영상의 한글 자막처럼 64×36에서는 2px도 안 된다)
+    tr = _track(tmp_path, synth, duration=6, audio=False, captions=[(1, 5, "Thin small words")], caption_px=12)
+    assert _near(detect_small_changes(tr), [1.0, 5.0])
+
+
+def test_talking_mouth_is_not_small_change(tmp_path, synth):
+    # 가만한 화면에서 작은 곳이 쉬지 않고 바뀌면 자막이 아니라 움직임이다 (말하는 입, 깜빡이는 눈)
+    tr = _track(tmp_path, synth, duration=6, audio=False, wiggle=[(0, 6)])
+    assert detect_small_changes(tr) == []
+
+
+def test_caption_swap_beside_a_talking_mouth_is_still_found(tmp_path, synth):
+    tr = _track(tmp_path, synth, duration=6, audio=False, wiggle=[(0, 6)], captions=ONE_LINE)
+    assert _near(detect_small_changes(tr), [1.0, 3.0, 5.0])
+
+
 def test_one_frame_flash_between_samples_is_flicker(tmp_path, synth):
     tr = _track(tmp_path, synth, duration=6, audio=False,
                 flashes=[(FLASH_FRAME / 30, (FLASH_FRAME + 1) / 30, "BANANA")])
